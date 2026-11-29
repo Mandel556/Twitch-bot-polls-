@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Connecting…</title>
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="wrap narrow">
+    <div class="card" style="margin-top:40px">
+        <h2 id="title">Connecting to Twitch…</h2>
+        <p class="sub" id="message">One moment.</p>
+        <div class="actions hidden" id="retry"><a class="btn btn-primary" href="/setup">Try again</a></div>
+    </div>
+</div>
+<script src="/app.js"></script>
+<script>
+    (async function () {
+        // Twitch puts the login in the part of the address after "#", which never leaves this computer.
+        const hash = new URLSearchParams(location.hash.slice(1));
+        const query = new URLSearchParams(location.search);
+        history.replaceState(null, '', '/auth/callback'); // hide the token from the address bar
+
+        function fail(text) {
+            document.getElementById('title').textContent = 'That didn\'t work';
+            document.getElementById('message').textContent = text;
+            document.getElementById('retry').classList.remove('hidden');
+        }
+
+        if (query.get('error')) {
+            return fail(query.get('error') === 'access_denied'
+                ? 'You clicked "Cancel" on Twitch. The bot needs your permission to read and send chat messages.'
+                : 'Twitch said: ' + (query.get('error_description') || query.get('error')));
+        }
+        const token = hash.get('access_token');
+        if (!token) return fail('Twitch didn\'t send a login back.');
+
+        let expected = null;
+        try { expected = sessionStorage.getItem('twitchAuthState'); sessionStorage.removeItem('twitchAuthState'); } catch (e) { }
+        if (expected && hash.get('state') !== expected) {
+            return fail('This login didn\'t come from this app. Please start again.');
+        }
+
+        try {
+            await api('/api/setup/token', { accessToken: token });
+            location.replace('/dashboard');
+        } catch (e) {
+            fail(e.message);
+        }
+    })();
+</script>
+</body>
+</html>

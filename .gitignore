@@ -35,3 +35,7 @@ build/
 ### Sensitive configuration files ###
 application-local.properties
 *.env
+### Packaged app builds ###
+staging/
+dist/
+*.zip

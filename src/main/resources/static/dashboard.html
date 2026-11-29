@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Poll Bot Control Panel</title>
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="wrap">
+    <header class="top">
+        <div class="brand">🗳️ Twitch Poll Bot</div>
+        <div class="pill" id="connPill" title=""><span class="dot" id="connDot"></span><span id="connText">Checking…</span></div>
+    </header>
+
+    <div class="banner hidden" id="banner">
+        <span id="bannerText"></span>
+        <span class="row">
+            <a class="btn btn-primary btn-small hidden" id="bannerLogin" href="/setup">Reconnect with Twitch</a>
+            <button class="btn-small hidden" id="bannerRetry" onclick="reconnect()">Try again</button>
+        </span>
+    </div>
+
+    <div class="grid">
+        <div>
+            <!-- New poll form -->
+            <div class="card" id="newPollCard">
+                <h2>Start a poll</h2>
+                <p class="sub">Viewers vote by typing an answer (or its number) in chat.</p>
+
+                <label for="question">Question</label>
+                <input type="text" id="question" maxlength="200" placeholder="What should we play next?">
+
+                <label>Answers</label>
+                <div id="options"></div>
+                <button class="btn-link small" id="addOptionBtn" onclick="addOption('')">+ Add another answer</button>
+
+                <label for="duration">Close the poll automatically</label>
+                <select id="duration">
+                    <option value="0">No — I'll end it myself</option>
+                    <option value="30">After 30 seconds</option>
+                    <option value="60">After 1 minute</option>
+                    <option value="120">After 2 minutes</option>
+                    <option value="300">After 5 minutes</option>
+                    <option value="600">After 10 minutes</option>
+                </select>
+
+                <div class="error-text" id="startError"></div>
+                <div class="actions">
+                    <button class="btn-primary btn-big" id="startBtn" onclick="startPoll()">▶ Start poll</button>
+                </div>
+            </div>
+
+            <!-- Live / final results -->
+            <div class="card hidden" id="resultsCard">
+                <div class="row" style="justify-content:space-between; flex-wrap:wrap">
+                    <h2 id="resultsTitle">Live results</h2>
+                    <span class="pill" id="timer"></span>
+                </div>
+                <p class="sub" id="resultsQuestion"></p>
+                <div id="results"></div>
+                <p class="muted small" id="totalVotes" style="margin-top:8px"></p>
+                <div class="error-text" id="resultsError"></div>
+                <div class="actions" id="activeActions">
+                    <button class="btn-danger" onclick="endPoll()">■ End poll &amp; show results</button>
+                </div>
+                <div class="actions hidden" id="endedActions">
+                    <button class="btn-primary" onclick="newPoll(false)">New poll</button>
+                    <button onclick="newPoll(true)">Run it again</button>
+                    <button onclick="clearPoll()">Hide from stream</button>
+                </div>
+            </div>
+        </div>
+
+        <div>
+            <div class="card">
+                <h2>📺 Show polls on stream</h2>
+                <p class="sub">Add this once in OBS or Streamlabs. It shows the poll only while one is running.</p>
+                <div class="copy-box">
+                    <code id="overlayUrl">http://localhost:8080/overlay</code>
+                    <button class="btn-small btn-primary" onclick="copyText(document.getElementById('overlayUrl').textContent)">Copy</button>
+                </div>
+                <ol class="steps small" style="margin-top:12px">
+                    <li>In OBS, click <b>+</b> under <b>Sources</b> → <b>Browser</b>.</li>
+                    <li>Paste the link into <b>URL</b>. Set Width <b>800</b> and Height <b>600</b>.</li>
+                    <li>Click OK and place it where you like on screen.</li>
+                </ol>
+                <p class="small" style="margin-top:8px"><a href="/overlay?preview=1" target="_blank">Preview the overlay ↗</a></p>
+            </div>
+
+            <div class="card">
+                <h2>💬 Chat commands</h2>
+                <p class="sub">You and your mods can also run polls from chat.</p>
+                <p class="small"><code>!startpoll "Best pizza?" cheese,pepperoni,pineapple</code></p>
+                <p class="small" style="margin-top:6px"><code>!endpoll</code></p>
+                <p class="muted small" style="margin-top:8px">Viewers vote by typing <code>pepperoni</code> or <code>2</code>. Changing your mind is allowed — the last vote counts.</p>
+            </div>
+
+            <div class="card">
+                <h2>⚙️ Settings</h2>
+                <p class="sub" id="accountText"></p>
+                <label for="channel">Channel the bot listens to</label>
+                <div class="row">
+                    <input type="text" id="channel" spellcheck="false">
+                    <button onclick="saveChannel()">Save</button>
+                </div>
+                <div class="error-text" id="channelError"></div>
+                <div class="actions">
+                    <button class="btn-small" onclick="reconnect()">Reconnect</button>
+                    <a class="btn btn-small" href="/setup">Switch Twitch account</a>
+                    <button class="btn-small" onclick="logout()">Log out</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="/app.js"></script>
+<script>
+    const MAX_OPTIONS = 10;
+    let lastPoll = null;
+    let dismissedPollId = null;
+    let clockSkew = 0;
+
+    // ---------- answers list ----------
+    function addOption(value) {
+        const list = document.getElementById('options');
+        if (list.children.length >= MAX_OPTIONS) return;
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.style.marginBottom = '8px';
+        row.innerHTML = '<input type="text" maxlength="60"><button class="btn-small" title="Remove" aria-label="Remove answer">✕</button>';
+        const input = row.querySelector('input');
+        input.value = value;
+        input.addEventListener('keydown', e => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                const rows = [...list.children];
+                if (rows.indexOf(row) === rows.length - 1 && input.value.trim()) addOption('');
+                const next = row.nextElementSibling;
+                if (next) next.querySelector('input').focus();
+            }
+        });
+        row.querySelector('button').onclick = () => {
+            if (list.children.length > 2) row.remove(); else input.value = '';
+            renumber();
+        };
+        list.appendChild(row);
+        renumber();
+        if (value === '' && list.children.length > 2) input.focus();
+    }
+
+    function renumber() {
+        const rows = [...document.getElementById('options').children];
+        rows.forEach((r, i) => r.querySelector('input').placeholder = 'Answer ' + (i + 1) + (i === 0 ? ' (e.g. Minecraft)' : ''));
+        document.getElementById('addOptionBtn').classList.toggle('hidden', rows.length >= MAX_OPTIONS);
+    }
+
+    function resetForm(poll) {
+        document.getElementById('options').innerHTML = '';
+        document.getElementById('question').value = poll ? poll.question : '';
+        const opts = poll ? poll.options : ['', ''];
+        opts.forEach(o => addOption(o));
+        document.getElementById('startError').textContent = '';
+    }
+
+    // ---------- poll actions ----------
+    async function startPoll() {
+        const errorEl = document.getElementById('startError');
+        errorEl.textContent = '';
+        const options = [...document.querySelectorAll('#options input')].map(i => i.value);
+        const btn = document.getElementById('startBtn');
+        btn.disabled = true;
+        try {
+            render(await api('/api/poll/start', {
+                question: document.getElementById('question').value,
+                options: options,
+                durationSeconds: parseInt(document.getElementById('duration').value, 10),
+            }));
+        } catch (e) {
+            errorEl.textContent = e.message;
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function endPoll() {
+        try { render(await api('/api/poll/end', {})); }
+        catch (e) { document.getElementById('resultsError').textContent = e.message; }
+    }
+
+    async function clearPoll() {
+        render(await api('/api/poll/clear', {}));
+        toast('Removed from stream');
+    }
+
+    function newPoll(sameAgain) {
+        dismissedPollId = lastPoll ? lastPoll.id : null;
+        resetForm(sameAgain ? lastPoll : null);
+        document.getElementById('newPollCard').classList.remove('hidden');
+        document.getElementById('resultsCard').classList.add('hidden');
+        document.getElementById('question').focus();
+    }
+
+    // ---------- rendering ----------
+    function render(poll) {
+        lastPoll = poll.hasPoll ? poll : lastPoll;
+        clockSkew = poll.now - Date.now();
+        const resultsCard = document.getElementById('resultsCard');
+        const formCard = document.getElementById('newPollCard');
+
+        // A finished poll stays on screen until the streamer clicks "New poll".
+        const showForm = !poll.hasPoll || (!poll.active && poll.id === dismissedPollId);
+        formCard.classList.toggle('hidden', !showForm);
+        resultsCard.classList.toggle('hidden', showForm);
+        if (showForm) return;
+
+        document.getElementById('resultsTitle').textContent = poll.active ? '🔴 Live results' : '🏁 Final results';
+        document.getElementById('resultsQuestion').textContent = poll.question;
+        document.getElementById('activeActions').classList.toggle('hidden', !poll.active);
+        document.getElementById('endedActions').classList.toggle('hidden', poll.active);
+        document.getElementById('resultsError').textContent = '';
+
+        const total = poll.totalVotes;
+        const winners = poll.active ? [] : poll.winners;
+        document.getElementById('results').innerHTML = poll.options.map((opt, i) => {
+            const votes = poll.results[opt] || 0;
+            const pct = total ? Math.round(votes * 100 / total) : 0;
+            return '<div class="result' + (winners.includes(opt) ? ' win' : '') + '">' +
+                '<div class="bar" style="width:' + pct + '%"></div>' +
+                '<div class="content"><span><span class="num">' + (i + 1) + '</span>' + escapeHtml(opt) +
+                (winners.includes(opt) ? ' 🏆' : '') + '</span>' +
+                '<span>' + votes + ' · ' + pct + '%</span></div></div>';
+        }).join('');
+        document.getElementById('totalVotes').textContent = total + (total === 1 ? ' vote' : ' votes');
+        updateTimer();
+    }
+
+    function updateTimer() {
+        const el = document.getElementById('timer');
+        const p = lastPoll;
+        if (!p || !p.active || !p.endsAt) { el.classList.add('hidden'); return; }
+        const left = Math.max(0, Math.round((p.endsAt - (Date.now() + clockSkew)) / 1000));
+        el.textContent = '⏱️ ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + ' left';
+        el.classList.remove('hidden');
+    }
+
+    function renderConnection(s) {
+        const dot = document.getElementById('connDot');
+        const text = document.getElementById('connText');
+        const states = {
+            CONNECTED: ['good', 'Connected to #' + s.channel],
+            CONNECTING: ['warn', 'Connecting…'],
+            LOGIN_EXPIRED: ['bad', 'Login expired'],
+            ERROR: ['bad', 'Not connected'],
+            NOT_SET_UP: ['bad', 'Not connected'],
+        };
+        const [cls, label] = states[s.status] || ['bad', s.status];
+        dot.className = 'dot ' + cls;
+        text.textContent = label;
+        document.getElementById('connPill').title = s.statusMessage;
+
+        const banner = document.getElementById('banner');
+        const problem = s.status === 'LOGIN_EXPIRED' || s.status === 'ERROR' || s.status === 'NOT_SET_UP';
+        banner.classList.toggle('hidden', !problem);
+        banner.classList.toggle('bad', s.status !== 'NOT_SET_UP');
+        document.getElementById('bannerText').textContent = s.statusMessage || 'The bot is not connected to Twitch chat.';
+        document.getElementById('bannerLogin').classList.toggle('hidden', s.status === 'ERROR');
+        document.getElementById('bannerRetry').classList.toggle('hidden', s.status !== 'ERROR');
+
+        document.getElementById('accountText').textContent = s.login ? 'Logged in as ' + s.login + '.' : 'Not logged in.';
+        const channelInput = document.getElementById('channel');
+        if (document.activeElement !== channelInput) channelInput.value = s.channel || '';
+        document.getElementById('overlayUrl').textContent = s.overlayUrl;
+    }
+
+    // ---------- settings ----------
+    async function saveChannel() {
+        const errorEl = document.getElementById('channelError');
+        errorEl.textContent = '';
+        try {
+            renderConnection(await api('/api/setup/channel', { channel: document.getElementById('channel').value }));
+            toast('Channel saved — reconnecting…');
+        } catch (e) { errorEl.textContent = e.message; }
+    }
+
+    async function reconnect() {
+        renderConnection(await api('/api/setup/reconnect', {}));
+    }
+
+    async function logout() {
+        if (!confirm('Log out of Twitch? The bot will stop listening to chat.')) return;
+        await api('/api/setup/logout', {});
+        location.href = '/setup';
+    }
+
+    // ---------- refresh loop ----------
+    async function refresh() {
+        try {
+            const [poll, setup] = await Promise.all([api('/api/poll/status'), api('/api/setup/status')]);
+            if (!setup.configured && !setup.login) { location.href = '/setup'; return; }
+            render(poll);
+            renderConnection(setup);
+        } catch (e) {
+            document.getElementById('connDot').className = 'dot bad';
+            document.getElementById('connText').textContent = 'Bot app not running';
+        }
+    }
+
+    resetForm(null);
+    refresh();
+    setInterval(refresh, 1500);
+    setInterval(updateTimer, 500);
+</script>
+</body>
+</html>
