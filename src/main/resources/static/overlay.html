@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Twitch Poll Overlay</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        /* Transparent so it sits on top of your stream in OBS */
+        html, body { background: transparent; }
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            padding: 20px;
+            overflow: hidden;
+        }
+        body.preview { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
+
+        .poll-container {
+            position: relative;
+            background: rgba(20, 16, 34, 0.82);
+            backdrop-filter: blur(10px);
+            border-radius: 20px;
+            padding: 32px;
+            width: 100%;
+            max-width: 760px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+            text-align: center;
+            transition: opacity .5s ease, transform .5s ease;
+        }
+        .poll-container.gone { opacity: 0; transform: translateY(20px) scale(.97); }
+
+        .poll-label {
+            font-size: .95rem; letter-spacing: .12em; text-transform: uppercase; opacity: .75; margin-bottom: 8px;
+        }
+        .poll-question {
+            font-size: 2rem; margin-bottom: 24px; font-weight: 800;
+            text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.3); overflow-wrap: anywhere;
+        }
+        .poll-options { display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px; }
+
+        .option {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 14px;
+            padding: 16px 20px;
+            position: relative;
+            overflow: hidden;
+            border: 2px solid transparent;
+            transition: border-color .4s ease;
+        }
+        .option.winner { border-color: #ffd54a; }
+        .option-content {
+            display: flex; justify-content: space-between; align-items: center; gap: 16px;
+            position: relative; z-index: 2;
+        }
+        .option-text { font-size: 1.3rem; font-weight: 700; text-align: left; overflow-wrap: anywhere; }
+        .option-num {
+            display: inline-block; min-width: 1.7em; padding: 0 6px; margin-right: 10px; border-radius: 6px;
+            background: rgba(255, 255, 255, .2); font-size: 1rem; text-align: center;
+        }
+        .option-votes { font-size: 1.15rem; opacity: 0.95; white-space: nowrap; }
+        .vote-bar {
+            position: absolute; top: 0; left: 0; height: 100%;
+            background: linear-gradient(90deg, rgba(145, 71, 255, .75), rgba(191, 148, 255, .45));
+            border-radius: 14px; transition: width 0.8s ease; z-index: 1;
+        }
+        .option.winner .vote-bar { background: linear-gradient(90deg, rgba(255, 196, 0, .7), rgba(255, 224, 120, .45)); }
+
+        .footer { display: flex; justify-content: center; gap: 24px; font-size: 1.1rem; opacity: 0.85; }
+        .how { margin-top: 8px; font-size: .95rem; opacity: .7; }
+    </style>
+</head>
+<body>
+    <div class="poll-container gone" id="box">
+        <div class="poll-label" id="label">Poll</div>
+        <h2 class="poll-question" id="question"></h2>
+        <div class="poll-options" id="options"></div>
+        <div class="footer"><span id="total"></span><span id="timer"></span></div>
+        <div class="how" id="how">Type your answer or its number in chat</div>
+    </div>
+
+    <script>
+        // How long the final results stay on screen after a poll ends
+        const SHOW_RESULTS_FOR_MS = 15000;
+        const params = new URLSearchParams(location.search);
+        const preview = params.has('preview');
+        if (preview) document.body.classList.add('preview');
+
+        const demo = {
+            hasPoll: true, active: true, question: 'Example: What should we play next?',
+            options: ['Minecraft', 'Fortnite', 'Just Chatting'], totalVotes: 42,
+            results: { 'Minecraft': 21, 'Fortnite': 13, 'Just Chatting': 8 }, winners: [], endsAt: 0,
+        };
+        let poll = null;
+        let skew = 0;
+
+        function escapeHtml(text) {
+            return String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        async function fetchPollData() {
+            try {
+                const res = await fetch('/api/poll/status', { cache: 'no-store' });
+                const data = await res.json();
+                skew = data.now - Date.now();
+                poll = (!data.hasPoll && preview) ? demo : data;
+            } catch (e) {
+                // Bot app not running: keep showing what we had, it'll come back.
+            }
+            render();
+        }
+
+        function render() {
+            const box = document.getElementById('box');
+            const now = Date.now() + skew;
+            const visible = poll && poll.hasPoll &&
+                (poll.active || preview || now - poll.endedAt < SHOW_RESULTS_FOR_MS);
+            box.classList.toggle('gone', !visible);
+            if (!visible) return;
+
+            const total = poll.totalVotes || 0;
+            const winners = poll.active ? [] : (poll.winners || []);
+            document.getElementById('label').textContent = poll.active ? '📊 Poll' : '🏁 Final results';
+            document.getElementById('question').textContent = poll.question;
+            document.getElementById('options').innerHTML = poll.options.map((option, i) => {
+                const votes = poll.results[option] || 0;
+                const pct = total > 0 ? votes / total * 100 : 0;
+                const win = winners.includes(option);
+                return '<div class="option' + (win ? ' winner' : '') + '">' +
+                    '<div class="vote-bar" style="width:' + pct + '%"></div>' +
+                    '<div class="option-content">' +
+                    '<span class="option-text"><span class="option-num">' + (i + 1) + '</span>' + escapeHtml(option) + (win ? ' 🏆' : '') + '</span>' +
+                    '<span class="option-votes">' + votes + ' (' + pct.toFixed(0) + '%)</span>' +
+                    '</div></div>';
+            }).join('');
+            document.getElementById('total').textContent = total + (total === 1 ? ' vote' : ' votes');
+            document.getElementById('how').style.display = poll.active ? '' : 'none';
+
+            const timer = document.getElementById('timer');
+            if (poll.active && poll.endsAt) {
+                const left = Math.max(0, Math.round((poll.endsAt - now) / 1000));
+                timer.textContent = '⏱️ ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+            } else {
+                timer.textContent = '';
+            }
+        }
+
+        setInterval(fetchPollData, 1000);
+        setInterval(render, 500);
+        fetchPollData();
+    </script>
+</body>
+</html>

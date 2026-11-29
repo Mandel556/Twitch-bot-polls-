@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Set up Poll Bot</title>
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="wrap narrow">
+    <header class="top">
+        <div class="brand">🗳️ Twitch Poll Bot</div>
+    </header>
+
+    <div class="card" id="loading"><p class="muted">Loading…</p></div>
+
+    <!-- Only shown if the app doesn't come with a Client ID built in -->
+    <div class="card hidden" id="clientIdStep">
+        <h2>Step 1 of 2 · One-time Twitch app setup</h2>
+        <p class="sub">Twitch needs to know which app is asking to use your chat. This takes about 2 minutes and you only do it once.</p>
+        <ol class="steps">
+            <li>Open the <a href="https://dev.twitch.tv/console/apps/create" target="_blank" rel="noopener">Twitch Developer Console</a> and log in.
+                (If asked, turn on two-factor authentication — Twitch requires it.)</li>
+            <li><b>Name:</b> anything, e.g. <code>My Poll Bot</code> (it must be unique on Twitch).</li>
+            <li><b>OAuth Redirect URLs:</b> paste exactly this:
+                <div class="copy-box" style="margin-top:6px">
+                    <code id="redirectUri"></code>
+                    <button class="btn-small" onclick="copyText(document.getElementById('redirectUri').textContent)">Copy</button>
+                </div>
+            </li>
+            <li><b>Category:</b> <code>Chat Bot</code> · <b>Client Type:</b> <code>Public</code></li>
+            <li>Click <b>Create</b>, then <b>Manage</b>, and copy the <b>Client ID</b>.</li>
+        </ol>
+        <label for="clientId">Paste your Client ID here</label>
+        <input type="text" id="clientId" placeholder="e.g. abc123def456ghi789jkl0mnopqrs" autocomplete="off" spellcheck="false">
+        <div class="error-text" id="clientIdError"></div>
+        <div class="actions">
+            <button class="btn-primary" onclick="saveClientId()">Save and continue →</button>
+        </div>
+    </div>
+
+    <div class="card hidden" id="connectStep">
+        <h2 id="connectTitle">Connect your Twitch account</h2>
+        <p class="sub">The bot will read your chat to count votes, and post the poll and its results in chat.</p>
+        <button class="btn-primary btn-big" onclick="connect()">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.3 3 3 6.4v13.8h4.7V23h2.6l2.6-2.8h3.9l5.2-5.2V3H4.3zm15.8 11.2-3 3h-4.7l-2.6 2.6v-2.6H5.9V4.8h14.2v9.4zM17.1 8.3v5.2h-1.7V8.3h1.7zm-4.7 0v5.2h-1.7V8.3h1.7z"/></svg>
+            Connect with Twitch
+        </button>
+        <p class="muted small" style="margin-top:14px">
+            Tip: log in with the account whose chat you want polls in (usually your streamer account).
+            You can also use a separate bot account and pick your channel afterwards.
+        </p>
+        <p class="small" style="margin-top:10px" id="changeClientId">
+            <button class="btn-link small" onclick="showClientIdStep()">Use a different Twitch Client ID</button>
+        </p>
+        <div class="error-text" id="connectError"></div>
+    </div>
+</div>
+
+<script src="/app.js"></script>
+<script>
+    let setup = null;
+
+    function show(id) {
+        for (const el of ['loading', 'clientIdStep', 'connectStep']) {
+            document.getElementById(el).classList.toggle('hidden', el !== id);
+        }
+    }
+
+    function showClientIdStep() {
+        document.getElementById('clientId').value = setup.clientId || '';
+        show('clientIdStep');
+    }
+
+    async function load() {
+        try {
+            setup = await api('/api/setup/status');
+        } catch (e) {
+            document.getElementById('loading').innerHTML = '<p class="error-text">' + escapeHtml(e.message) + '</p>';
+            return;
+        }
+        document.getElementById('redirectUri').textContent = setup.redirectUri;
+        document.getElementById('changeClientId').classList.toggle('hidden', setup.hasBuiltInClientId);
+        if (setup.login) {
+            document.getElementById('connectTitle').textContent = 'Reconnect your Twitch account';
+        }
+        const err = new URLSearchParams(location.search).get('error');
+        if (err) document.getElementById('connectError').textContent = err;
+        show(setup.clientId ? 'connectStep' : 'clientIdStep');
+    }
+
+    async function saveClientId() {
+        const errorEl = document.getElementById('clientIdError');
+        errorEl.textContent = '';
+        try {
+            setup = await api('/api/setup/client-id', { clientId: document.getElementById('clientId').value });
+            show('connectStep');
+        } catch (e) {
+            errorEl.textContent = e.message;
+        }
+    }
+
+    function connect() {
+        connectWithTwitch(setup.clientId, setup.redirectUri);
+    }
+
+    load();
+</script>
+</body>
+</html>
